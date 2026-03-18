@@ -1,0 +1,19 @@
+[project]
+name = "client-engine"
+version = "0.0.1"
+description = "Client Engine"
+authors = [{name = "Idea Bosque"}]
+dependencies = [
+  "graphene",
+  "pendulum",
+  "tenacity",
+  "SilvaEngine-DynamoDB-Base",
+  "SilvaEngine-Utility",
+]
+
+[tool.pyright]
+typeCheckingMode = "basic"
+reportCallIssue = "none"
+reportArgumentType = "none"
+reportOptionalMemberAccess = "none"
+reportAttributeAccessIssue = "none"
