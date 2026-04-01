@@ -192,8 +192,6 @@ def resolve_client_list(info: ResolveInfo, **kwargs: Dict[str, Any]) -> Any:
           
 
     the_filters = None
-    print(platform)
-    print(title)
     if platform:
         the_filters &= ClientModel.platform == platform
 
