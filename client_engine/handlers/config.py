@@ -37,7 +37,7 @@ class Config:
             "model_class": "ClientModel",
             "getter": "get_client",
             "list_resolver": "client_engine.queries.client.resolve_client_list",
-            "cache_keys": ["context:partition_key", "key:setting_uuid"],
+            "cache_keys": ["context:partition_key", "key:client_uuid"],
         },
     }
 
