@@ -11,6 +11,13 @@ dependencies = [
   "SilvaEngine-Utility",
 ]
 
+[project.optional-dependencies]
+postgresql = [
+  "SQLAlchemy>=1.4",
+  "psycopg2-binary>=2.9",
+  "alembic>=1.10",
+]
+
 [tool.pyright]
 typeCheckingMode = "basic"
 reportCallIssue = "none"

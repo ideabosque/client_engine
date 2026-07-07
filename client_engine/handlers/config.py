@@ -1,15 +1,10 @@
 # -*- coding: utf-8 -*-
 from __future__ import print_function
 
-__author__ = "jeffreyw"
+__author__ = "bibow"
 
 import logging
-import os
 from typing import Any, Dict, List
-
-import boto3
-
-from ..models import utils
 
 
 class Config:
@@ -18,114 +13,184 @@ class Config:
     Manages shared configuration variables across the application.
     """
 
+    _initialized: bool = False
+    _logger: logging.Logger | None = None
+    _setting: Dict[str, Any] = {}
+
     aws_lambda = None
     verify_secert = False
+    DB_BACKEND = "dynamodb"
+    db_session = None
+    # Table prefix for shared PostgreSQL databases
+    PG_TABLE_PREFIX: str = "ce_"
+
     # Cache Configuration
-    CACHE_TTL = 1800  # 30 minutes default TTL
+    CACHE_TTL = 1800
     CACHE_ENABLED = True
 
-    # Cache name patterns for different modules
     CACHE_NAMES = {
-        "models": "client_engine.models",
+        "models": "client_engine.models.dynamodb",
         "queries": "client_engine.queries",
     }
 
-    # Cache entity metadata (module paths, getters, cache key templates)
-    CACHE_ENTITY_CONFIG = {
+    CACHE_ENTITY_CONFIG_DYNAMODB = {
         "client": {
-            "module": "client_engine.models.client",
+            "module": "client_engine.models.dynamodb.client",
             "model_class": "ClientModel",
             "getter": "get_client",
             "list_resolver": "client_engine.queries.client.resolve_client_list",
             "cache_keys": ["context:partition_key", "key:client_uuid"],
         },
     }
+    CACHE_ENTITY_CONFIG_POSTGRESQL: Dict[str, Dict[str, Any]] = {}
 
-    # Entity cache dependency relationships
-    CACHE_RELATIONSHIPS = {}
+    CACHE_RELATIONSHIPS_DYNAMODB: Dict[str, List[Dict[str, str]]] = {}
+    CACHE_RELATIONSHIPS_POSTGRESQL: Dict[str, List[Dict[str, str]]] = {}
 
     @classmethod
     def initialize(cls, logger: logging.Logger, **setting: Dict[str, Any]) -> None:
         """
         Initialize configuration setting.
-        Args:
-            logger (logging.Logger): Logger instance for logging.
-            **setting (Dict[str, Any]): Configuration dictionary.
+
+        Backend selection is driven by ``setting["db_backend"]``:
+        - ``dynamodb`` (default): preserves current PynamoDB behavior.
+        - ``postgresql``: uses SQLAlchemy scoped session for persistence.
         """
+        if cls._initialized:
+            return
+
         try:
+            cls._logger = logger
+            cls._setting = setting
             cls._set_parameters(setting)
-            cls._initialize_aws_services(setting)
+            cls.DB_BACKEND = str(setting.get("db_backend", "dynamodb")).lower()
+
+            if cls.DB_BACKEND == "dynamodb":
+                cls._initialize_aws_services(setting)
+                cls._initialize_dynamodb_meta(setting)
+            elif cls.DB_BACKEND == "postgresql":
+                cls.PG_TABLE_PREFIX = str(setting.get("pg_table_prefix", "ce_")).strip()
+                cls._initialize_db_session(setting)
+            else:
+                raise ValueError(f"Unknown db_backend: {cls.DB_BACKEND}")
+
             if setting.get("initialize_tables"):
                 cls._initialize_tables(logger)
-            logger.info("Configuration initialized successfully.")
+            cls._initialized = True
+            logger.info(
+                f"Configuration initialized successfully (db_backend={cls.DB_BACKEND})."
+            )
         except Exception as e:
             logger.exception("Failed to initialize configuration.")
             raise e
 
     @classmethod
+    def get_setting(cls) -> Dict[str, Any]:
+        """Return the stored setting dict (raises if not initialized)."""
+        if not cls._initialized:
+            raise RuntimeError("Configuration not initialized")
+        return cls._setting
+
+    @classmethod
+    def get_logger(cls) -> logging.Logger:
+        if cls._logger:
+            return cls._logger
+        return logging.getLogger()
+
+    @classmethod
     def _set_parameters(cls, setting: Dict[str, Any]) -> None:
-        """
-        Set application-level parameters.
-        Args:
-            setting (Dict[str, Any]): Configuration dictionary.
-        """
         cls.verify_secert = setting.get("verify_secert", False)
+        if "cache_enabled" in setting:
+            cls.CACHE_ENABLED = setting.get("cache_enabled", True)
 
     @classmethod
     def _initialize_tables(cls, logger: logging.Logger) -> None:
-        """
-        Initialize database tables by calling the utils._initialize_tables() method.
-        This is an internal method used during configuration setup.
-        """
-        utils._initialize_tables(logger)
+        if cls.DB_BACKEND == "dynamodb":
+            from ..models.dynamodb.utils import initialize_tables
+
+            initialize_tables(logger)
+        elif cls.DB_BACKEND == "postgresql":
+            from ..models.postgresql.utils import initialize_tables
+
+            initialize_tables(logger, cls.db_session)
 
     @classmethod
     def _initialize_aws_services(cls, setting: Dict[str, Any]) -> None:
-        """
-        Initialize AWS services, such as the S3 client.
-        Args:
-            setting (Dict[str, Any]): Configuration dictionary.
-        """
         pass
 
     @classmethod
+    def _initialize_dynamodb_meta(cls, setting: Dict[str, Any]) -> None:
+        from silvaengine_dynamodb_base import BaseModel
+
+        if (
+            setting.get("region_name")
+            and setting.get("aws_access_key_id")
+            and setting.get("aws_secret_access_key")
+        ):
+            BaseModel.Meta.region = setting.get("region_name")
+            BaseModel.Meta.aws_access_key_id = setting.get("aws_access_key_id")
+            BaseModel.Meta.aws_secret_access_key = setting.get("aws_secret_access_key")
+
+    @classmethod
+    def _initialize_db_session(cls, setting: Dict[str, Any]) -> None:
+        from urllib.parse import quote_plus
+
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import scoped_session, sessionmaker
+
+        # Set Base.table_prefix before any models are imported so that
+        # declared_attr __tablename__ resolves with the correct prefix.
+        from ..models.postgresql.base import Base
+
+        Base.table_prefix = cls.PG_TABLE_PREFIX
+
+        database_url = setting.get("database_url")
+        if not database_url:
+            password = quote_plus(setting["db_password"])
+            database_url = (
+                f"postgresql+psycopg2://{setting['db_user']}:{password}"
+                f"@{setting['db_host']}:{setting.get('db_port', 5432)}"
+                f"/{setting['db_schema']}"
+            )
+
+        engine = create_engine(
+            database_url,
+            pool_recycle=7200,
+            pool_size=30,
+            max_overflow=20,
+            pool_timeout=60,
+            pool_pre_ping=True,
+            echo=setting.get("db_echo", False),
+        )
+        cls.db_session = scoped_session(
+            sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        )
+
+    @classmethod
     def get_cache_entity_config(cls) -> Dict[str, Dict[str, Any]]:
-        """Get cache configuration metadata for each entity type."""
-        return cls.CACHE_ENTITY_CONFIG
+        if cls.DB_BACKEND == "postgresql":
+            return cls.CACHE_ENTITY_CONFIG_POSTGRESQL
+        return cls.CACHE_ENTITY_CONFIG_DYNAMODB
 
     @classmethod
     def get_cache_name(cls, module_type: str, model_name: str) -> str:
-        """
-        Generate standardized cache names.
-
-        Args:
-            module_type: 'models' or 'queries'
-            model_name: Name of the model (e.g., 'corporation_profile', 'place')
-
-        Returns:
-            Standardized cache name string
-        """
-        base_name = cls.CACHE_NAMES.get(
-            module_type, f"client_engine.{module_type}"
-        )
+        base_name = cls.CACHE_NAMES.get(module_type, f"client_engine.{module_type}")
         return f"{base_name}.{model_name}"
 
     @classmethod
     def get_cache_ttl(cls) -> int:
-        """Get the configured cache TTL."""
         return cls.CACHE_TTL
 
     @classmethod
     def is_cache_enabled(cls) -> bool:
-        """Check if caching is enabled."""
         return cls.CACHE_ENABLED
 
     @classmethod
     def get_cache_relationships(cls) -> Dict[str, List[Dict[str, str]]]:
-        """Get entity cache dependency relationships."""
-        return cls.CACHE_RELATIONSHIPS
+        if cls.DB_BACKEND == "postgresql":
+            return cls.CACHE_RELATIONSHIPS_POSTGRESQL
+        return cls.CACHE_RELATIONSHIPS_DYNAMODB
 
     @classmethod
     def get_entity_children(cls, entity_type: str) -> List[Dict[str, str]]:
-        """Get child entities for a specific entity type."""
-        return cls.CACHE_RELATIONSHIPS.get(entity_type, [])
+        return cls.get_cache_relationships().get(entity_type, [])

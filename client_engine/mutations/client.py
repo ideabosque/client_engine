@@ -7,16 +7,15 @@ import traceback
 from typing import Any, Dict
 
 from graphene import Boolean, Field, Mutation, String
-
 from silvaengine_utility import JSONCamelCase
 
-from ..models.client import delete_client, insert_update_client
+from ..models.repositories.dispatch import get_repo
 from ..types.client import ClientType
 
 
 class InsertUpdateClient(Mutation):
     client = Field(ClientType)
-    
+
     class Arguments:
         client_uuid = String(required=False)
         platform = String(required=True)
@@ -26,11 +25,9 @@ class InsertUpdateClient(Mutation):
         pages = JSONCamelCase(required=False)
 
     @staticmethod
-    def mutate(
-        root: Any, info: Any, **kwargs: Dict[str, Any]
-    ) -> "InsertUpdateClient":
+    def mutate(root: Any, info: Any, **kwargs: Dict[str, Any]) -> "InsertUpdateClient":
         try:
-            client = insert_update_client(info, **kwargs)
+            client = get_repo("client").insert_update(info, **kwargs)
         except Exception as e:
             log = traceback.format_exc()
             info.context.get("logger").error(log)
@@ -48,7 +45,7 @@ class DeleteClient(Mutation):
     @staticmethod
     def mutate(root: Any, info: Any, **kwargs: Dict[str, Any]) -> "DeleteClient":
         try:
-            ok = delete_client(info, **kwargs)
+            ok = get_repo("client").delete(info, **kwargs)
         except Exception as e:
             log = traceback.format_exc()
             info.context.get("logger").error(log)
