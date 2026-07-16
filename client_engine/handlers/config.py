@@ -24,6 +24,16 @@ class Config:
     # Table prefix for shared PostgreSQL databases
     PG_TABLE_PREFIX: str = "ce_"
 
+    # Prefixes of the sibling engines' tables in the shared PostgreSQL
+    # database.  A page references an agent (ai_agent_core_engine), a
+    # coordination (ai_coordination_engine) and a theme (setting_core_engine);
+    # in PG mode those are read directly from the shared database, so their
+    # prefixes must be known here.  The gateway forwards the whole setting
+    # dict, so `*_pg_table_prefix` are present alongside our own override.
+    AACE_TABLE_PREFIX: str = "aace_"
+    ACE_TABLE_PREFIX: str = "ace_"
+    SCE_TABLE_PREFIX: str = "sce_"
+
     # Cache Configuration
     CACHE_TTL = 1800
     CACHE_ENABLED = True
@@ -70,6 +80,7 @@ class Config:
                 cls._initialize_dynamodb_meta(setting)
             elif cls.DB_BACKEND == "postgresql":
                 cls.PG_TABLE_PREFIX = str(setting.get("pg_table_prefix", "ce_")).strip()
+                cls._set_reference_table_prefixes(setting)
                 cls._initialize_db_session(setting)
             else:
                 raise ValueError(f"Unknown db_backend: {cls.DB_BACKEND}")
@@ -130,6 +141,15 @@ class Config:
             BaseModel.Meta.region = setting.get("region_name")
             BaseModel.Meta.aws_access_key_id = setting.get("aws_access_key_id")
             BaseModel.Meta.aws_secret_access_key = setting.get("aws_secret_access_key")
+
+    @classmethod
+    def _set_reference_table_prefixes(cls, setting: Dict[str, Any]) -> None:
+        for attr, key, default in (
+            ("AACE_TABLE_PREFIX", "aace_pg_table_prefix", "aace_"),
+            ("ACE_TABLE_PREFIX", "ace_pg_table_prefix", "ace_"),
+            ("SCE_TABLE_PREFIX", "sce_pg_table_prefix", "sce_"),
+        ):
+            setattr(cls, attr, str(setting.get(key) or default).strip())
 
     @classmethod
     def _initialize_db_session(cls, setting: Dict[str, Any]) -> None:
